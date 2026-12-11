@@ -13,6 +13,7 @@ KOREADER_SH="$USB_ROOT/koreader/koreader.sh"
 OTA_SERVER="https://ota.koreader.rocks/"
 KO_CHANNEL="stable"
 ZENOS_URL="https://github.com/xZenLabs/zen-os/releases/latest/download/zenos.koplugin.zip"
+ZENPM_RELEASES="https://github.com/xZenLabs/zen-pm/releases"
 
 log() {
     echo
@@ -151,14 +152,57 @@ install_zenos_plugin() {
     have unzip || die "unzip is required to install ZenOS."
     mkdir -p "$plugins_dir" || die "Cannot create $plugins_dir."
 
-    log "Downloading ZenOS plugin..."
-    download_to "$ZENOS_URL" "$zenos_zip" || die "Failed to download ZenOS plugin."
+    log "Downloading ZenOS..."
+    download_to "$ZENOS_URL" "$zenos_zip" || die "Failed to download ZenOS."
 
-    log "Installing ZenOS plugin..."
-    unzip -o "$zenos_zip" -d "$plugins_dir" >/dev/null || die "Failed to extract ZenOS plugin."
+    log "Installing ZenOS..."
+    unzip -o "$zenos_zip" -d "$plugins_dir" >/dev/null || die "Failed to extract ZenOS."
 
-    [ -d "$plugins_dir/zenos.koplugin" ] || die "ZenOS plugin was not found after installation."
-    log "Installed ZenOS plugin."
+    [ -d "$plugins_dir/zenos.koplugin" ] || die "ZenOS was not found after installation."
+    log "Installed ZenOS."
+}
+
+# ZenPM asset names carry the version, so unlike ZENOS_URL there is no fixed
+# latest/download name. Read the tag from the releases/latest redirect instead,
+# parsing the Location header by hand because Kindle curl predates -w
+# '%{redirect_url}'. HTTP/1.1 sends "Location", HTTP/2 sends "location".
+# All Kindle KOReader builds above are 32-bit ARM, which the e-reader ZIP covers
+# (hf and sf backends); ZenOS's own ZenPM installer picks the same asset there.
+zenpm_asset_url() {
+    latest=$(curl --silent --head --connect-timeout 15 --retry 2 "$ZENPM_RELEASES/latest" \
+        | tr -d '\r' \
+        | sed -n 's/^[Ll]ocation: *//p')
+
+    case "$latest" in
+        "$ZENPM_RELEASES"/tag/v*) ;;
+        *) return 1 ;;
+    esac
+
+    tag=${latest##*/}
+    echo "$ZENPM_RELEASES/download/$tag/ZenPM-koreader-ereader-${tag#v}.zip"
+}
+
+# Returns non-zero instead of dying: ZenPM is optional, and ZenOS can install it
+# later from Extras > Install ZenPM.
+install_zenpm_plugin() {
+    plugins_dir="$USB_ROOT/koreader/plugins"
+    zenpm_zip="$1/zenpm.koplugin.zip"
+    zenpm_stage="$1/zenpm-stage"
+
+    log "Finding latest ZenPM release..."
+    zenpm_url=$(zenpm_asset_url) || return 1
+
+    log "Downloading ZenPM..."
+    download_to "$zenpm_url" "$zenpm_zip" || return 1
+
+    log "Installing ZenPM..."
+    mkdir -p "$zenpm_stage" "$plugins_dir" || return 1
+    unzip -o "$zenpm_zip" -d "$zenpm_stage" >/dev/null || return 1
+    [ -f "$zenpm_stage/zenpm.koplugin/_meta.lua" ] || return 1
+    [ -f "$zenpm_stage/zenpm.koplugin/main.lua" ] || return 1
+
+    rm -rf "$plugins_dir/zenpm.koplugin"
+    mv "$zenpm_stage/zenpm.koplugin" "$plugins_dir/" || return 1
 }
 
 install_zen_userpatch() {
@@ -241,6 +285,11 @@ install_latest_koreader() {
     log "Installed KOReader."
     install_zen_userpatch
     install_zenos_plugin "$tmp_dir"
+    if install_zenpm_plugin "$tmp_dir"; then
+        log "Installed ZenPM."
+    else
+        log "ZenPM could not be installed. Install it later from ZenOS: Extras > Install ZenPM."
+    fi
 }
 
 launch_koreader() {
